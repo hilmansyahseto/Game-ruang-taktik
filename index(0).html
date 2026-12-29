@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ruang Taktik: game manajer sepak bola</title>
+<style>
+:root{--bg:#eef2ee;--card:#fff;--ink:#14261d;--line:#c5d1c8;--hot:#ffcc33;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c16;--card:#182a21;--ink:#e8f1ea;--line:#31483b}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+h1{font:800 24px/1.2 "Arial Narrow",system-ui,sans-serif;margin:4px 0}
+select,button{font:inherit;width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+button.go{background:var(--hot);color:#14261d;font-weight:700;border:0}
+label{display:block;margin-top:6px}
+canvas{width:100%;display:block;border-radius:6px;margin:8px 0}
+#bar{position:relative;height:26px;background:var(--card);border:1px solid var(--line);margin:8px 0}
+#zone{position:absolute;top:0;bottom:0;background:#3fa66a}
+#mark{position:absolute;top:-3px;bottom:-3px;width:4px;background:#e0482e}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{border-bottom:1px solid var(--line);padding:4px;text-align:left;vertical-align:top}
+#msg{min-height:3em}
+</style>
+</head>
+<body>
+<h1>Ruang Taktik <span id="score">0 – 0</span></h1>
+<label>Formasi <select id="form"></select></label>
+<label>Pola serangan <select id="att"></select></label>
+<label>Blok bertahan <select id="def"></select></label>
+<p><button id="play" class="go">Jalankan pertandingan</button></p>
+<canvas id="c" width="400" height="560"></canvas>
+<p id="msg">Pilih taktik, lalu jalankan pertandingan.</p>
+<label>Kecepatan replay <select id="speed"><option value="1">Normal</option><option value="0.5">Lambat</option><option value="0.25">Sangat lambat</option></select></label>
+<p><button id="pause">Jeda</button></p>
+<p><small>Tombol PlayStation. Xbox: ✕=A, ○=B, △=Y, □=X, R1=RB, R2=RT.</small></p>
+<div id="recap"></div>
+<script>
+// Koordinat: x 0-100 (kiri ke kanan), y 0-100 (0 = gawang lawan)
+const FORM={
+'4-3-3':[[50,94],[15,74],[37,78],[63,78],[85,74],[50,60],[32,50],[68,50],[18,28],[50,22],[82,28]],
+'4-4-2':[[50,94],[15,74],[37,78],[63,78],[85,74],[15,48],[38,54],[62,54],[85,48],[40,26],[60,26]],
+'3-5-2':[[50,94],[28,77],[50,80],[72,77],[10,52],[35,55],[50,62],[65,55],[90,52],[40,26],[60,26]]};
+// Pola serang: titik tujuan tiap operan; titik terakhir = posisi tembak
+const ATT={
+'Sayap & overlap':{p:[[50,62],[80,48],[92,22],[52,11]],t:['Gelandang pegang bola','Umpan lebar ke winger','Bek/winger overlap ke garis akhir','Cutback ke penyerang']},
+'Umpan terobosan':{p:[[40,66],[50,50],[62,20],[56,13]],t:['Bek bangun serangan','Gelandang terima antar lini','Terobosan ke belakang bek','Selesaikan ke tiang jauh']},
+'Third man':{p:[[30,68],[45,40],[38,52],[62,18]],t:['Bek pegang bola','Umpan vertikal ke penyerang turun','Pantulkan ke gelandang','Orang ketiga lari, terima bola']},
+'Serangan balik':{p:[[50,80],[30,45],[68,24],[50,14]],t:['Rebut bola','Umpan cepat ke depan','Diagonal ke sisi kosong','Tembak sebelum bek kembali']}};
+// Blok bertahan: geser = turunnya garis; kuat = pola yang diredam
+const DEF={
+'High press':{geser:-12,kuat:['Umpan terobosan','Third man'],t:'Tekan dari depan; rawan serangan balik.'},
+'Mid block':{geser:0,kuat:['Third man','Sayap & overlap'],t:'Tutup jalur tengah, tekan saat bola masuk.'},
+'Low block':{geser:12,kuat:['Umpan terobosan','Serangan balik'],t:'Rapat di kotak sendiri; sayap lebih longgar.'}};
+const $=id=>document.getElementById(id),ctx=$('c').getContext('2d'),pick=a=>a[Math.random()*a.length|0];
+const opts=a=>a.map(k=>`<option>${k}</option>`).join('');
+$('form').innerHTML=opts(Object.keys(FORM));$('att').innerHTML=opts(['Campur',...Object.keys(ATT)]);$('def').innerHTML=opts(['Campur',...Object.keys(DEF)]);
+let log=[],run=0,paused=false,scene;
+const choose=(v,o)=>v==='Campur'?pick(Object.keys(o)):v;
+// Seluruh pertandingan dihitung dulu dan disimpan, sehingga replay selalu sama
+function simulate(){
+ const form=$('form').value;log=[];let gol=[0,0];
+ for(let n=0;n<10;n++){
+  const serang=n%2===0,pol=serang?choose($('att').value,ATT):pick(Object.keys(ATT)),block=serang?pick(Object.keys(DEF)):choose($('def').value,DEF);
+  const kuat=DEF[block].kuat.includes(pol),timing=[];let hasil,i=0;
+  for(;i<4;i++){
+   const last=i===3,x=Math.random();let ok;
+   if(serang){ok=x<(kuat?.68:.9)-(last?.15:0);timing.push(ok?'Tepat':'Terlambat');
+    if(!ok){hasil=last?'Tembakan melenceng':'Operan dipotong';break}
+    if(last){if(Math.random()<.65){hasil='GOL!';gol[0]++}else hasil='Diselamatkan kiper'}
+   }else{ok=x<(kuat?.3:.13)+(last?.2:0);timing.push(ok?'Tepat':'Terlambat');
+    if(ok){hasil=last?'Tembakan ditepis':'Bola direbut';break}
+    if(last){hasil='Kebobolan';gol[1]++}
+   }
+  }
+  log.push({n:n+1,serang,form,pol,block,timing,hasil,skor:gol.join(' – ')});
+ }
+}
+function setup(l){
+ const s=l.serang,g=DEF[l.block].geser;
+ const team=FORM[l.form].map(([x,y],i)=>[x,y+(!s&&i?g:0)]),opp=FORM['4-4-2'].map(([x,y],i)=>[100-x,100-y-(s&&i?g:0)]);
+ const pts=ATT[l.pol].p.map(([x,y])=>s?[x,y]:[100-x,100-y]),mine=s?team:opp,used=new Set();
+ const q=pts.map(p=>{let b,d=1e9;mine.forEach((m,i)=>{const e=Math.hypot(m[0]-p[0],m[1]-p[1]);if(i&&!used.has(i)&&e<d){d=e;b=i}});used.add(b);return{i:b,p}});
+ scene={team,opp,mine,q,path:pts,ball:mine[q[0].i].slice()};
+}
+function draw(){
+ for(let i=0;i<8;i++){ctx.fillStyle=i%2?'#2c7a4b':'#328554';ctx.fillRect(0,i*70,400,70)}
+ ctx.strokeStyle='#fff9';ctx.lineWidth=2;ctx.strokeRect(10,10,380,540);ctx.strokeRect(100,10,200,85);ctx.strokeRect(100,465,200,85);
+ ctx.beginPath();ctx.moveTo(10,280);ctx.lineTo(390,280);ctx.moveTo(250,280);ctx.arc(200,280,50,0,7);ctx.stroke();
+ if(!scene)return;
+ ctx.setLineDash([7,6]);ctx.strokeStyle='#ffcc33';ctx.beginPath();scene.path.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](p[0]*4,p[1]*5.6));ctx.stroke();ctx.setLineDash([]);
+ const dot=([x,y],c,r,n)=>{ctx.fillStyle=c;ctx.beginPath();ctx.arc(x*4,y*5.6,r,0,7);ctx.fill();if(n){ctx.fillStyle='#14261d';ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.fillText(n,x*4,y*5.6+4)}};
+ scene.opp.forEach(p=>dot(p,'#e0482e',10));scene.team.forEach((p,i)=>dot(p,'#fff',11,i+1));dot(scene.ball,'#ffcc33',6+(scene.lift||0));
+}
+// Animasi berhenti saat jeda dan batal bila replay lain dimulai
+function anim(ms,id,f){return new Promise(done=>{let k=0,prev=performance.now();requestAnimationFrame(function tick(t){
+ if(id!==run)return;if(!paused)k=Math.min(1,k+Math.max(0,t-prev)*$('speed').value/ms);prev=t;f(k);draw();k<1?requestAnimationFrame(tick):done()})})}
+// Tombol PlayStation (susunan standar) untuk tiap langkah
+const BTN={
+'Sayap & overlap':['✕ operan pendek ke gelandang','○ umpan lambung ke winger','R2 lari, △ ke ruang di garis akhir','✕ cutback, lalu □ tembak'],
+'Umpan terobosan':['✕ alirkan bola, jangan sprint dulu','✕ ke gelandang di antara lini','△ saat penyerang mulai lari','□ ke tiang jauh (R1+□ terkontrol)'],
+'Third man':['✕ tahan bola, tunggu penyerang turun','✕ umpan vertikal','R1+✕ oper lalu lari','△ ke orang ketiga, lalu □'],
+'Serangan balik':['Setelah rebut, lihat ke depan','△ cepat ke depan','○ diagonal ke sisi kosong','R2 lari, lalu □']};
+const clamp=v=>Math.max(3,Math.min(97,v)),mix=(a,b,k)=>[a[0]+(b[0]-a[0])*k,a[1]+(b[1]-a[1])*k];
+const near=(arr,p,skip=[0])=>arr.map((m,i)=>[Math.hypot(m[0]-p[0],m[1]-p[1]),i]).filter(x=>!skip.includes(x[1])).sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+// Satu fase: bola bergerak, pelari menuju ruang, semua pemain lain ikut bergeser
+async function phase(to,runner,ms,id,lob){
+ const {mine,opp,team}=scene,foe=mine===team?opp:team,from=scene.ball.slice(),dy=to[1]-from[1],dx=to[0]-from[0];
+ const press=near(foe,to),goals=new Map();
+ mine.forEach((p,i)=>goals.set(p,i===runner?to:i?[clamp(p[0]+dx*.1),clamp(p[1]+dy*.35)]:[clamp(50+(to[0]-50)*.15),p[1]]));
+ foe.forEach((p,i)=>{let g=i?[clamp(p[0]+(to[0]-p[0])*.2),clamp(p[1]+dy*.3)]:[clamp(50+(to[0]-50)*.3),p[1]];
+  if(i===press[0])g=mix(p,to,.75);if(i===press[1])g=mix(p,to,.4);goals.set(p,g)});
+ const start=[...goals].map(([p,g])=>[p,p.slice(),g]);
+ await anim(ms,id,k=>{
+  start.forEach(([p,s,g])=>{const n=mix(s,g,k);p[0]=n[0];p[1]=n[1]});
+  const m=Math.min(1,k*1.25);scene.ball=mix(from,to,m);scene.lift=lob?Math.sin(m*Math.PI)*7:0});
+}
+async function show(l,id){
+ setup(l);scene.lift=0;$('score').textContent=l.skor;
+ const atk=l.serang,goalY=atk?2:98;
+ for(let i=0;i<l.timing.length;i++){
+  const s=scene.q[i],fail=l.timing[i]===(atk?'Terlambat':'Tepat'),last=i===3;
+  $('msg').textContent=`#${l.n} ${atk?'Menyerang':'Bertahan'}: ${l.pol} vs ${l.block}. ${ATT[l.pol].t[i]}. ${atk?'Tombol: '+BTN[l.pol][i]:'Perhatikan jalur lawan yang harus ditutup.'}`;
+  await anim(900,id,()=>{});
+  if(fail&&!last){const foe=atk?scene.opp:scene.team,cut=mix(scene.ball,s.p,.6);await phase(s.p,s.i,500,id);await anim(500,id,k=>scene.ball=mix(s.p,foe[near(foe,cut)[0]],k));break}
+  await phase(s.p,s.i,i?1100:700,id,l.pol==='Sayap & overlap'&&i===1||l.pol==='Serangan balik'&&i===2);
+  if(last){
+   const keeper=(atk?scene.opp:scene.team)[0],x=44+Math.random()*12,from=scene.ball.slice(),k0=keeper.slice();
+   const goal=l.hasil==='GOL!',miss=l.hasil.includes('melenceng');
+   const end=goal?[x,goalY]:miss?[Math.random()<.5?30:70,goalY]:[x,atk?6:94];
+   const dive=goal?[100-x,k0[1]]:end;
+   await anim(600,id,k=>{scene.ball=mix(from,end,k);const n=mix(k0,dive,k);keeper[0]=n[0];keeper[1]=n[1]});
+  }
+ }
+ $('msg').textContent=`#${l.n} ${l.hasil}. ${DEF[l.block].t}${atk?' Latih urutan: '+BTN[l.pol].join(' → ')+'.':''}`;
+ await anim(2200,id,()=>{});
+}
+function resume(){paused=false;$('pause').textContent='Jeda'}
+function replay(i){resume();show(log[i],++run);$('c').scrollIntoView({behavior:'smooth'})}
+async function match(){
+ resume();const id=++run;simulate();$('recap').innerHTML='';
+ for(const l of log)await show(l,id);
+ recap();
+}
+function recap(){
+ const s={};log.forEach(l=>{const k=l.serang?'Serang: '+l.pol:'Bertahan: '+l.block;s[k]??=[0,0];s[k][1]++;if(l.serang?l.hasil==='GOL!':l.hasil!=='Kebobolan')s[k][0]++});
+ const g=log[9].skor.split(' – ').map(Number);
+ $('recap').innerHTML=`<h2>${g[0]>g[1]?'Menang':g[0]<g[1]?'Kalah':'Seri'} ${log[9].skor}, formasi ${log[0].form}</h2>
+ <table><tr><th>Taktik</th><th>Berhasil</th></tr>${Object.entries(s).map(([k,v])=>`<tr><td>${k}</td><td>${v[0]} dari ${v[1]}</td></tr>`).join('')}</table>
+ <h2>Replay peluang</h2>${log.map((l,i)=>`<p><button onclick="replay(${i})">#${l.n} ${l.pol} vs ${l.block}: ${l.hasil}</button></p>`).join('')}`;
+}
+$('play').onclick=match;
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Lanjutkan':'Jeda'};
+draw();
+</script>
+</body>
+</html>
