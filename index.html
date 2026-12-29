@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ruang Taktik: game manajer sepak bola</title>
+<style>
+:root{--bg:#eef2ee;--card:#fff;--ink:#14261d;--line:#c5d1c8;--hot:#ffcc33;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1c16;--card:#182a21;--ink:#e8f1ea;--line:#31483b}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;padding:12px;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+h1{font:800 24px/1.2 "Arial Narrow",system-ui,sans-serif;margin:4px 0}
+select,button{font:inherit;width:100%;padding:10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)}
+button.go{background:var(--hot);color:#14261d;font-weight:700;border:0}
+label{display:block;margin-top:6px}
+canvas{width:100%;display:block;border-radius:6px;margin:8px 0}
+#bar{position:relative;height:26px;background:var(--card);border:1px solid var(--line);margin:8px 0}
+#zone{position:absolute;top:0;bottom:0;background:#3fa66a}
+#mark{position:absolute;top:-3px;bottom:-3px;width:4px;background:#e0482e}
+table{width:100%;border-collapse:collapse;font-size:13px}
+td,th{border-bottom:1px solid var(--line);padding:4px;text-align:left;vertical-align:top}
+#msg{min-height:3em}
+</style>
+</head>
+<body>
+<h1>Ruang Taktik <span id="score">0 – 0</span></h1>
+<label>Formasi <select id="form"></select></label>
+<label><span id="tlabel">Pola</span> <select id="tac"></select></label>
+<canvas id="c" width="400" height="560"></canvas>
+<p id="msg"></p>
+<div id="bar" aria-hidden="true"><div id="zone"></div><div id="mark"></div></div>
+<button id="btn" class="go">Mulai giliran</button>
+<div id="recap"></div>
+<script>
+// Koordinat: x 0-100 (kiri ke kanan), y 0-100 (0 = gawang lawan)
+const FORM={
+'4-3-3':[[50,94],[15,74],[37,78],[63,78],[85,74],[50,60],[32,50],[68,50],[18,28],[50,22],[82,28]],
+'4-4-2':[[50,94],[15,74],[37,78],[63,78],[85,74],[15,48],[38,54],[62,54],[85,48],[40,26],[60,26]],
+'3-5-2':[[50,94],[28,77],[50,80],[72,77],[10,52],[35,55],[50,62],[65,55],[90,52],[40,26],[60,26]]};
+// Pola serang: titik tujuan tiap operan; titik terakhir = posisi tembak
+const ATT={
+'Sayap & overlap':{p:[[50,62],[80,48],[92,22],[52,11]],t:['Gelandang pegang bola','Umpan lebar ke winger','Bek/winger overlap ke garis akhir','Cutback ke penyerang']},
+'Umpan terobosan':{p:[[40,66],[50,50],[62,20],[56,13]],t:['Bek bangun serangan','Gelandang terima antar lini','Terobosan ke belakang bek','Selesaikan ke tiang jauh']},
+'Third man':{p:[[30,68],[45,40],[38,52],[62,18]],t:['Bek pegang bola','Umpan vertikal ke penyerang turun','Pantulkan ke gelandang','Orang ketiga lari, terima bola']},
+'Serangan balik':{p:[[50,80],[30,45],[68,24],[50,14]],t:['Rebut bola','Umpan cepat ke depan','Diagonal ke sisi kosong','Tembak sebelum bek kembali']}};
+// Blok bertahan: geser = turunnya garis; kuat = pola yang diredam
+const DEF={
+'High press':{geser:-12,kuat:['Umpan terobosan','Third man'],t:'Tekan dari depan; rawan serangan balik.'},
+'Mid block':{geser:0,kuat:['Third man','Sayap & overlap'],t:'Tutup jalur tengah, tekan saat bola masuk.'},
+'Low block':{geser:12,kuat:['Umpan terobosan','Serangan balik'],t:'Rapat di kotak sendiri; sayap lebih longgar.'}};
+const $=id=>document.getElementById(id),ctx=$('c').getContext('2d'),pick=a=>a[Math.random()*a.length|0];
+let turn,log,gol,state,step,path,team,opp,ball,pos=0,dir=1,zone,cur,busy,q;
+const fill=(el,o)=>el.innerHTML=Object.keys(o).map(k=>`<option>${k}</option>`).join('');
+const attacking=()=>turn%2===0;
+function reset(){turn=0;log=[];gol=[0,0];$('recap').innerHTML='';$('form').disabled=false;prep()}
+function prep(){
+ state='siap';busy=false;fill($('tac'),attacking()?ATT:DEF);
+ $('tlabel').textContent=attacking()?'Pola serangan':'Blok bertahan';
+ $('tac').disabled=false;$('btn').textContent='Mulai giliran';
+ $('msg').textContent=`Giliran ${turn+1}/10: ${attacking()?'kamu menyerang':'kamu bertahan'}.`;
+ setup();
+}
+function setup(){
+ const block=attacking()?cur?.block:$('tac').value;
+ team=FORM[$('form').value].map(([x,y],i)=>[x,y+(!attacking()&&i?DEF[block].geser:0)]);
+ opp=FORM['4-4-2'].map(([x,y],i)=>[100-x,100-y-(attacking()&&i&&cur?DEF[cur.block].geser:0)]);
+ ball=attacking()?team[5].slice():opp[6].slice();path=[];draw();
+}
+function draw(){
+ for(let i=0;i<8;i++){ctx.fillStyle=i%2?'#2c7a4b':'#328554';ctx.fillRect(0,i*70,400,70)}
+ ctx.strokeStyle='#fff9';ctx.lineWidth=2;ctx.strokeRect(10,10,380,540);ctx.strokeRect(100,10,200,85);ctx.strokeRect(100,465,200,85);
+ ctx.beginPath();ctx.moveTo(10,280);ctx.lineTo(390,280);ctx.moveTo(250,280);ctx.arc(200,280,50,0,7);ctx.stroke();
+ if(path.length>1){ctx.setLineDash([7,6]);ctx.strokeStyle='#ffcc33';ctx.beginPath();path.forEach((p,i)=>ctx[i?'lineTo':'moveTo'](p[0]*4,p[1]*5.6));ctx.stroke();ctx.setLineDash([])}
+ const dot=([x,y],c,r,n)=>{ctx.fillStyle=c;ctx.beginPath();ctx.arc(x*4,y*5.6,r,0,7);ctx.fill();if(n){ctx.fillStyle='#14261d';ctx.font='bold 11px system-ui';ctx.textAlign='center';ctx.fillText(n,x*4,y*5.6+4)}};
+ opp.forEach(p=>dot(p,'#e0482e',10));team.forEach((p,i)=>dot(p,'#fff',11,i+1));dot(ball,'#ffcc33',6);
+}
+function start(){
+ const name=$('tac').value,pol=attacking()?name:pick(Object.keys(ATT)),block=attacking()?pick(Object.keys(DEF)):name;
+ cur={pol,block,hasil:'',timing:[]};$('form').disabled=$('tac').disabled=true;setup();
+ const pts=ATT[pol].p.map(([x,y])=>attacking()?[x,y]:[100-x,100-y]);
+ const mine=attacking()?team:opp,used=new Set();
+ q=pts.map(p=>{let b,d=1e9;mine.forEach((m,i)=>{const e=Math.hypot(m[0]-p[0],m[1]-p[1]);if(i&&!used.has(i)&&e<d){d=e;b=i}});used.add(b);return{i:b,p}});
+ path=pts;step=0;ball=mine[q[0].i].slice();
+ move(mine,q[0],ask);
+}
+function move(mine,s,done){
+ busy=true;const a=mine[s.i].slice(),b=ball.slice(),t0=performance.now();
+ (function f(t){const k=Math.max(0,Math.min(1,(t-t0)/600));
+  mine[s.i]=[a[0]+(s.p[0]-a[0])*k,a[1]+(s.p[1]-a[1])*k];ball=[b[0]+(s.p[0]-b[0])*k,b[1]+(s.p[1]-b[1])*k];draw();
+  if(k<1)requestAnimationFrame(f);else{busy=false;done()}})(t0);
+}
+function ask(){
+ state='timing';const last=step===3,strong=DEF[cur.block].kuat.includes(cur.pol);
+ let w=last?18:26;w+=attacking()?(strong?-8:4):(strong?10:-4);
+ zone=[10+Math.random()*(80-w),w];$('zone').style.left=zone[0]+'%';$('zone').style.width=w+'%';
+ const act=attacking()?(last?'Tembak':'Oper'):(last?'Tepis':'Rebut');
+ $('btn').textContent=act+' sekarang';
+ $('msg').textContent=`${cur.pol} vs ${cur.block}. ${ATT[cur.pol].t[step]}. Tekan saat garis merah di zona hijau.`;
+}
+function hit(){
+ const c=zone[0]+zone[1]/2,d=Math.abs(pos-c),r=d<zone[1]/4?'Sempurna':d<=zone[1]/2?'Bagus':'Meleset';
+ cur.timing.push(r);state='jalan';const last=step===3;
+ if(attacking()){
+  if(r==='Meleset')return end(last?'Tembakan melenceng':'Operan dipotong');
+  if(last){if(Math.random()<(r==='Sempurna'?.85:.5)){gol[0]++;return end('GOL!')}return end('Diselamatkan kiper')}
+ }else{
+  if(r==='Sempurna'||(r==='Bagus'&&Math.random()<(last?.7:.4)))return end(last?'Tembakan ditepis':'Bola direbut');
+  if(last){gol[1]++;return end('Kebobolan')}
+ }
+ step++;move(attacking()?team:opp,q[step],ask);
+}
+function end(h){
+ cur.hasil=h;log.push({giliran:turn+1,fase:attacking()?'Serang':'Bertahan',form:$('form').value,...cur});
+ state='usai';$('score').textContent=gol.join(' – ');
+ $('msg').textContent=`${h} (${cur.timing.join(', ')}). ${DEF[cur.block].t}`;
+ $('btn').textContent=turn===9?'Lihat rekap':'Giliran berikutnya';
+}
+function recap(){
+ state='rekap';const s={};
+ log.forEach(l=>{const k=l.fase==='Serang'?'Serang: '+l.pol:'Bertahan: '+l.block;s[k]??=[0,0];s[k][1]++;
+  if(l.fase==='Serang'?l.hasil==='GOL!':l.hasil!=='Kebobolan')s[k][0]++});
+ const semua=log.flatMap(l=>l.timing),ok=semua.filter(t=>t!=='Meleset').length;
+ $('recap').innerHTML=`<h2>Rekap: ${gol[0]>gol[1]?'menang':gol[0]<gol[1]?'kalah':'seri'} ${gol.join(' – ')}</h2>
+ <p>Formasi ${log[0].form}. Akurasi timing ${Math.round(ok/semua.length*100)}%.</p>
+ <table><tr><th>Taktik</th><th>Berhasil</th></tr>${Object.entries(s).map(([k,v])=>`<tr><td>${k}</td><td>${v[0]} dari ${v[1]}</td></tr>`).join('')}</table>
+ <h2>Detail</h2><table><tr><th>#</th><th>Pola vs blok</th><th>Hasil</th></tr>${log.map(l=>`<tr><td>${l.giliran}</td><td>${l.fase}: ${l.pol} vs ${l.block}</td><td>${l.hasil}</td></tr>`).join('')}</table>`;
+ $('btn').textContent='Main lagi';$('msg').textContent='Pertandingan selesai.';
+ try{const h=JSON.parse(localStorage.getItem('riwayat')||'[]');h.push({tanggal:new Date().toISOString(),gol,log});localStorage.setItem('riwayat',JSON.stringify(h.slice(-20)))}catch(e){}
+}
+function press(){
+ if(busy)return;
+ if(state==='siap')start();else if(state==='timing')hit();
+ else if(state==='usai'){if(turn===9)recap();else{turn++;cur=null;prep()}}
+ else if(state==='rekap'){$('score').textContent='0 – 0';reset()}
+}
+$('btn').onclick=press;
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();press()}});
+$('form').onchange=setup;$('tac').onchange=()=>{if(!attacking())setup()};
+let prev=performance.now();
+requestAnimationFrame(function sweep(t){
+ if(state==='timing'){pos+=dir*Math.min(t-prev,50)*.07;if(pos>100){pos=100;dir=-1}if(pos<0){pos=0;dir=1}$('mark').style.left=`calc(${pos}% - 2px)`}
+ prev=t;requestAnimationFrame(sweep)});
+fill($('form'),FORM);reset();
+</script>
+</body>
+</html>
